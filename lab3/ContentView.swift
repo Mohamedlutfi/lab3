@@ -2,6 +2,119 @@ import SwiftUI
 import Combine
 
 
+struct Question {
+    let text: String
+    let correct: String
+    let answers: [String]
+}
+
+
+struct APIResponse: Decodable {
+    let results: [APIQuestion]
+}
+struct APIQuestion: Decodable {
+    let question: String
+    let correct_answer: String
+    let incorrect_answers: [String]
+}
+
+extension String {
+    var htmlDecoded: String {
+        guard let data = data(using: .utf8),
+              let str = try? NSAttributedString(
+                data: data,
+                options: [.documentType: NSAttributedString.DocumentType.html,
+                          .characterEncoding: String.Encoding.utf8.rawValue],
+                documentAttributes: nil)
+        else { return self }
+        return str.string
+    }
+}
+
+
+class QuizVM: ObservableObject {
+    @Published var questions: [Question] = []
+    @Published var index = 0
+    @Published var score = 0
+    @Published var selected: String? = nil
+    @Published var isLoading = false
+    @Published var errorMsg: String? = nil
+    @Published var finished = false
+    @Published var timeLeft = 15
+
+    private var timer: Timer?
+
+    var current: Question? { index < questions.count ? questions[index] : nil }
+    var isLast: Bool { index == questions.count - 1 }
+
+    func start() {
+        isLoading = true
+        errorMsg = nil
+        finished = false
+        questions = []
+        index = 0
+        score = 0
+        selected = nil
+
+        Task {
+            do {
+                let url = URL(string: "https://opentdb.com/api.php?amount=10&type=multiple")!
+                let (data, _) = try await URLSession.shared.data(from: url)
+                let decoded = try JSONDecoder().decode(APIResponse.self, from: data)
+                await MainActor.run {
+                    self.questions = decoded.results.map {
+                        var ans = $0.incorrect_answers.map { $0.htmlDecoded }
+                        ans.append($0.correct_answer.htmlDecoded)
+                        return Question(text: $0.question.htmlDecoded,
+                                        correct: $0.correct_answer.htmlDecoded,
+                                        answers: ans.shuffled())
+                    }
+                    self.isLoading = false
+                    self.startTimer()
+                }
+            } catch {
+                await MainActor.run {
+                    self.errorMsg = "Could not load questions. Check your connection."
+                    self.isLoading = false
+                }
+            }
+        }
+    }
+
+    func select(_ answer: String) {
+        guard selected == nil else { return }
+        stopTimer()
+        selected = answer
+        if answer == current?.correct { score += 1 }
+    }
+
+    func next() {
+        if isLast { finished = true }
+        else { index += 1; selected = nil; timeLeft = 15; startTimer() }
+    }
+
+    func reset() {
+        stopTimer()
+        questions = []
+        finished = false
+        errorMsg = nil
+    }
+
+    private func startTimer() {
+        timeLeft = 15
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                if self.timeLeft > 0 { self.timeLeft -= 1 }
+                else { self.stopTimer(); self.selected = "TIME_UP" }
+            }
+        }
+    }
+
+    private func stopTimer() { timer?.invalidate(); timer = nil }
+}
+
+
 struct ContentView: View {
     @StateObject private var vm = QuizVM()
 
